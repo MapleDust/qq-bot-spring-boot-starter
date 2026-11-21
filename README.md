@@ -9,13 +9,13 @@
 
 ## 一、安装
 
-已发布到 Maven Central，坐标 `top.fcidd:qq-bot-spring-boot-starter`。强烈推荐使用版本1.1.1修复了若干的bug，提升了框架的稳定性
+已发布到 Maven Central，坐标 `top.fcidd:qq-bot-spring-boot-starter`，推荐使用最新版本2.0.0
 
 **Gradle（Kotlin DSL）**
 
 ```kotlin
 dependencies {
-    implementation("top.fcidd:qq-bot-spring-boot-starter:1.1.1")
+    implementation("top.fcidd:qq-bot-spring-boot-starter:2.0.0")
 }
 ```
 
@@ -23,7 +23,7 @@ dependencies {
 
 ```groovy
 dependencies {
-    implementation 'top.fcidd:qq-bot-spring-boot-starter:1.1.1'
+    implementation 'top.fcidd:qq-bot-spring-boot-starter:2.0.0'
 }
 ```
 
@@ -33,7 +33,7 @@ dependencies {
 <dependency>
     <groupId>top.fcidd</groupId>
     <artifactId>qq-bot-spring-boot-starter</artifactId>
-    <version>1.1.1</version>
+    <version>2.0.0</version>
 </dependency>
 ```
 
