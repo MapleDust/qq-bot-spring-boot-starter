@@ -19,22 +19,29 @@ public class CommandMatcher {
         if (content == null) {
             return false;
         }
-        String text = content.trim();
         String cmd = command.trim();
         if (cmd.isEmpty()) {
             return true;
         }
-        if (text.length() < cmd.length()) {
+        return matchesTrimmed(content.trim(), cmd, ignoreCase);
+    }
+
+    /**
+     * 快路径：{@code text} 与 {@code cmd} 都已去掉首尾空白时使用，避免每条消息对每个处理器重复 trim。
+     */
+    public boolean matchesTrimmed(String text, String cmd, boolean ignoreCase) {
+        int cmdLength = cmd.length();
+        if (text == null || text.length() < cmdLength) {
             return false;
         }
-        if (!text.regionMatches(ignoreCase, 0, cmd, 0, cmd.length())) {
+        if (!text.regionMatches(ignoreCase, 0, cmd, 0, cmdLength)) {
             return false;
         }
-        if (text.length() == cmd.length()) {
+        if (text.length() == cmdLength) {
             return true;
         }
-        char last = cmd.charAt(cmd.length() - 1);
-        char next = text.charAt(cmd.length());
+        char last = cmd.charAt(cmdLength - 1);
+        char next = text.charAt(cmdLength);
         return !(Character.isLetterOrDigit(last) && Character.isLetterOrDigit(next));
     }
 
@@ -45,9 +52,21 @@ public class CommandMatcher {
         if (content == null) {
             return "";
         }
-        String text = content.trim();
         String cmd = command == null ? "" : command.trim();
-        if (cmd.isEmpty() || !matches(text, cmd, ignoreCase)) {
+        if (cmd.isEmpty()) {
+            return content.trim();
+        }
+        return extractArgsTrimmed(content.trim(), cmd, ignoreCase);
+    }
+
+    /**
+     * 快路径：{@code text} 与 {@code cmd} 都已去掉首尾空白时使用。
+     */
+    public String extractArgsTrimmed(String text, String cmd, boolean ignoreCase) {
+        if (text == null) {
+            return "";
+        }
+        if (cmd.isEmpty() || !matchesTrimmed(text, cmd, ignoreCase)) {
             return text;
         }
         return text.substring(cmd.length()).trim();

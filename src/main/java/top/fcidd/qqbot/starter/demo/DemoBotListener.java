@@ -18,15 +18,15 @@ import top.fcidd.qqbot.starter.model.message.MessagePayload;
 @ConditionalOnProperty(prefix = "qq.bot", name = "demo-listener", havingValue = "true")
 public class DemoBotListener {
 
-    /** 三类场景（群@、群全量、单聊）统一回复 */
-    @QQBotMessage("/ping")
+    /** 三类场景（群@、群全量、单聊）统一回复；/ping 与 /p 命中同一个方法 */
+    @QQBotMessage(value = {"/ping", "/p"})
     public String ping() {
-        log.info("收到 /ping 指令");
+        log.info("收到 /ping 或 /p 指令");
         return "pong";
     }
 
-    /** 只在群聊场景生效 */
-    @QQBotMessage(value = "/echo", type = {MessageEventType.GROUP_AT, MessageEventType.GROUP_MESSAGE})
+    /** 只在群聊场景生效；/echo 与 /e 命中同一个方法 */
+    @QQBotMessage(value = {"/echo", "/e"}, type = {MessageEventType.GROUP_AT, MessageEventType.GROUP_MESSAGE})
     public String echo(String args) {
         return args.isBlank() ? "用法：/echo 内容" : args;
     }
@@ -45,7 +45,7 @@ public class DemoBotListener {
     }
 
     /** 统一消息体自动判断场景：群聊 / 单聊都可用 */
-    @QQBotMessage("/scene")
+    @QQBotMessage(value = {"/scene", "/s"})
     public String scene(MessagePayload message) {
         return "当前场景：" + message.sceneLabel();
     }

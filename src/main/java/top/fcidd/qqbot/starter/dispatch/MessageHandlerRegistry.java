@@ -1,6 +1,7 @@
 package top.fcidd.qqbot.starter.dispatch;
 
 import lombok.extern.log4j.Log4j2;
+import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.context.ApplicationContext;
 import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.util.ClassUtils;
@@ -19,21 +20,33 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.EnumSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 扫描 {@link QQBotListener} 类中被注解标记的方法，构建消息事件 -> 处理器映射表。
- * 首次投递事件时惰性初始化（此时容器已完全就绪）。
+ * <p>
+ * 在容器单例全部就绪后立即扫描一次（{@link SmartInitializingSingleton}），
+ * 这样反射扫描的成本落在启动阶段，第一条消息进来时不必在网关 IO 线程上现场扫描。
  */
 @Log4j2
-public class MessageHandlerRegistry {
+public class MessageHandlerRegistry implements SmartInitializingSingleton {
 
     private final ApplicationContext applicationContext;
     private volatile Map<MessageEventType, List<ListenerDefinition>> table;
 
     public MessageHandlerRegistry(ApplicationContext applicationContext) {
         this.applicationContext = applicationContext;
+    }
+
+    /**
+     * 启动即扫描，避免第一条消息到达时在 IO 线程上做反射扫描。
+     */
+    @Override
+    public void afterSingletonsInstantiated() {
+        handlers(MessageEventType.GROUP_AT);
     }
 
     public List<ListenerDefinition> handlers(MessageEventType type) {
@@ -82,15 +95,15 @@ public class MessageHandlerRegistry {
                 // 兼容合并前的老注解：允许一个方法同时标注多个，按实际标注的场景全部注册
                 GroupAtMessage groupAt = AnnotatedElementUtils.findMergedAnnotation(method, GroupAtMessage.class);
                 if (groupAt != null) {
-                    register(result, bean, method, MessageEventType.GROUP_AT, groupAt.value(), groupAt.ignoreCase());
+                    register(result, bean, method, MessageEventType.GROUP_AT, new String[]{groupAt.value()}, groupAt.ignoreCase());
                 }
                 GroupMessage groupAll = AnnotatedElementUtils.findMergedAnnotation(method, GroupMessage.class);
                 if (groupAll != null) {
-                    register(result, bean, method, MessageEventType.GROUP_MESSAGE, groupAll.value(), groupAll.ignoreCase());
+                    register(result, bean, method, MessageEventType.GROUP_MESSAGE, new String[]{groupAll.value()}, groupAll.ignoreCase());
                 }
                 C2CMessage c2c = AnnotatedElementUtils.findMergedAnnotation(method, C2CMessage.class);
                 if (c2c != null) {
-                    register(result, bean, method, MessageEventType.C2C, c2c.value(), c2c.ignoreCase());
+                    register(result, bean, method, MessageEventType.C2C, new String[]{c2c.value()}, c2c.ignoreCase());
                 }
             }
         }
@@ -127,14 +140,42 @@ public class MessageHandlerRegistry {
                           Object bean,
                           Method method,
                           MessageEventType type,
-                          String command,
+                          String[] commands,
                           boolean ignoreCase) {
         if (!isSupported(method, type)) {
             return;
         }
         // 无参方法、返回值类型不做限制；返回 String 时会被当作回复内容自动发送
         ReflectionUtils.makeAccessible(method);
-        result.get(type).add(new ListenerDefinition(bean, method, type, command == null ? "" : command.trim(), ignoreCase));
+        List<String> normalized = normalizeCommands(commands, bean, method);
+        result.get(type).add(new ListenerDefinition(bean, method, type, normalized, ignoreCase));
+    }
+
+    /**
+     * 指令规范化：去首尾空白、丢弃空串、去重；全部都为空时退化为“匹配全部消息”。
+     */
+    private List<String> normalizeCommands(String[] commands, Object bean, Method method) {
+        if (commands == null || commands.length == 0) {
+            return List.of();
+        }
+        Set<String> normalized = new LinkedHashSet<>(commands.length);
+        for (String command : commands) {
+            if (command == null) {
+                continue;
+            }
+            String trimmed = command.trim();
+            if (!trimmed.isEmpty()) {
+                normalized.add(trimmed);
+            }
+        }
+        if (normalized.isEmpty()) {
+            if (commands.length > 0) {
+                log.warn("监听方法 {}#{} 的指令全部为空，将匹配全部消息",
+                        method.getDeclaringClass().getSimpleName(), method.getName());
+            }
+            return List.of();
+        }
+        return List.copyOf(normalized);
     }
 
     /**

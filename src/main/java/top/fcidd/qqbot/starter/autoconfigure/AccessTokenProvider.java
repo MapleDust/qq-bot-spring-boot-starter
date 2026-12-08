@@ -5,6 +5,7 @@ import lombok.Data;
 import lombok.extern.log4j.Log4j2;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
+import top.fcidd.qqbot.starter.util.JsonUtils;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -28,7 +29,8 @@ public class AccessTokenProvider {
     public AccessTokenProvider(QQBotProperties props) {
         this.props = props;
         this.webClient = WebClient.create("https://api.bot.qq.com");
-        this.mapper = new ObjectMapper();
+        // 复用全局 ObjectMapper，避免每个组件各建一份（每份都带自己的缓存与 buffer）
+        this.mapper = JsonUtils.mapper();
     }
 
     /**

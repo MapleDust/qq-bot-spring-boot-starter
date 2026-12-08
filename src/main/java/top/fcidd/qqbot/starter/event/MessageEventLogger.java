@@ -5,9 +5,7 @@ import top.fcidd.qqbot.starter.model.message.ArkData;
 import top.fcidd.qqbot.starter.model.message.MessageAttachment;
 import top.fcidd.qqbot.starter.model.message.MessagePayload;
 import top.fcidd.qqbot.starter.model.message.MessageUser;
-import top.fcidd.qqbot.starter.util.JsonUtils;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.StringJoiner;
@@ -54,8 +52,13 @@ public class MessageEventLogger {
 
     /**
      * 打印消息事件日志。非消息事件（或非 Dispatch 事件）直接跳过。
+     * <p>
+     * 先做日志级别短路：INFO 关掉时不再做消息体转换与字符串拼接，避免白白消耗 CPU。
      */
     public void handle(BotEvent event) {
+        if (!log.isInfoEnabled()) {
+            return;
+        }
         String message = format(event);
         if (message != null) {
             log.info(message);
@@ -82,12 +85,10 @@ public class MessageEventLogger {
                 case GROUP_DEL_ROBOT -> formatGroupStatus(event, "机器人被移出群");
                 case GROUP_MSG_RECEIVE -> formatGroupStatus(event, "群消息接收开关：开启");
                 case GROUP_MSG_REJECT -> formatGroupStatus(event, "群消息接收开关：关闭");
-                case GROUP_AT_MESSAGE_CREATE -> formatMessage(event, eventType,
-                        JsonUtils.convert(event.getD(), MessagePayload.class));
-                case GROUP_MESSAGE_CREATE -> formatMessage(event, eventType,
-                        JsonUtils.convert(event.getD(), MessagePayload.class));
-                case C2C_MESSAGE_CREATE -> formatMessage(event, eventType,
-                        JsonUtils.convert(event.getD(), MessagePayload.class));
+                // 三类消息事件共用同一个已缓存的 MessagePayload，不重复解析
+                case GROUP_AT_MESSAGE_CREATE -> formatMessage(event, eventType);
+                case GROUP_MESSAGE_CREATE -> formatMessage(event, eventType);
+                case C2C_MESSAGE_CREATE -> formatMessage(event, eventType);
                 default -> null;
             };
         } catch (IllegalArgumentException ex) {
@@ -110,13 +111,19 @@ public class MessageEventLogger {
      */
     private String formatGroupStatus(BotEvent event, String action) {
         String groupOpenid = null;
+        String eventId = event.getId();
         Object data = event.getD();
         if (data instanceof Map<?, ?> map) {
-            Object value = map.get("group_openid");
-            groupOpenid = value == null ? null : String.valueOf(value);
+            Object group = map.get("group_openid");
+            groupOpenid = group == null ? null : String.valueOf(group);
+            // 网关 payload 的顶层没有 id，真实事件 ID 在 d.id
+            Object id = map.get("id");
+            if (id != null) {
+                eventId = String.valueOf(id);
+            }
         }
         return "[群状态] " + action
-                + " 事件ID=" + event.getId()
+                + " 事件ID=" + eventId
                 + " 序号s=" + event.getS()
                 + " 群openid=" + groupOpenid;
     }
@@ -125,7 +132,8 @@ public class MessageEventLogger {
      * 统一格式化三类消息事件。群聊/单聊由 {@link MessagePayload#isGroup()} 自动判断，
      * 群聊里再按“是否 @ 机器人”区分「群聊@机器人」与「群聊全量消息」。
      */
-    private String formatMessage(BotEvent event, String eventType, MessagePayload payload) {
+    private String formatMessage(BotEvent event, String eventType) {
+        MessagePayload payload = event.messagePayload();
         if (payload == null) {
             return null;
         }
@@ -138,7 +146,6 @@ public class MessageEventLogger {
         String sceneNote = atBot && !fromAtEvent ? "（全量模式下收到，按@机器人处理）" : "";
         return "[" + sceneLabel + "]" + sceneNote
                 + " 事件类型=" + eventType
-                + " 事件ID=" + event.getId()
                 + " 序号s=" + event.getS()
                 + " 消息ID=" + payload.getId()
                 + (groupScene ? " 群openid=" + payload.getGroupOpenid() : "")
@@ -208,70 +215,90 @@ public class MessageEventLogger {
         if (content.isBlank()) {
             return "(空)";
         }
-        String normalized = content.replace("\r\n", "\\n")
-                .replace("\n", "\\n")
-                .replace("\r", "\\n")
-                .replace("\t", "\\t");
-        int length = normalized.length();
-        if (length > MAX_CONTENT_LENGTH) {
-            normalized = normalized.substring(0, MAX_CONTENT_LENGTH) + "…(共" + length + "字符)";
+        // 单遍扫描：转义与截断一次完成，避免链式 replace 产生多个中间字符串
+        int length = content.length();
+        int limit = Math.min(length, MAX_CONTENT_LENGTH);
+        StringBuilder sb = new StringBuilder(Math.min(length, MAX_CONTENT_LENGTH) + 16);
+        sb.append('"');
+        for (int i = 0; i < limit; i++) {
+            char c = content.charAt(i);
+            switch (c) {
+                case '\n' -> sb.append("\\n");
+                case '\r' -> sb.append("\\n");
+                case '\t' -> sb.append("\\t");
+                default -> sb.append(c);
+            }
         }
-        return "\"" + normalized + "\"";
+        sb.append('"');
+        if (length > MAX_CONTENT_LENGTH) {
+            sb.append("…(共").append(length).append("字符)");
+        }
+        return sb.toString();
     }
 
     private String describeAttachments(List<MessageAttachment> attachments) {
         if (attachments == null || attachments.isEmpty()) {
             return "无";
         }
-        List<String> items = new ArrayList<>();
+        StringBuilder sb = new StringBuilder(64);
         int printed = 0;
-        for (int i = 0; i < attachments.size() && printed < MAX_ATTACHMENTS_LOGGED; i++) {
+        int size = attachments.size();
+        for (int i = 0; i < size && printed < MAX_ATTACHMENTS_LOGGED; i++) {
             MessageAttachment attachment = attachments.get(i);
             if (attachment == null) {
                 continue;
             }
+            if (printed > 0) {
+                sb.append(' ');
+            }
             printed++;
-            StringJoiner joiner = new StringJoiner(" ");
-            joiner.add(attachment.getContentType() == null ? "未知类型" : attachment.getContentType());
+            sb.append('{');
+            sb.append(attachment.getContentType() == null ? "未知类型" : attachment.getContentType());
             if (attachment.getFilename() != null && !attachment.getFilename().isBlank()) {
-                joiner.add(attachment.getFilename());
+                sb.append(' ').append(attachment.getFilename());
             }
             if (attachment.getWidth() != null && attachment.getHeight() != null) {
-                joiner.add(attachment.getWidth() + "x" + attachment.getHeight());
+                sb.append(' ').append(attachment.getWidth()).append('x').append(attachment.getHeight());
             }
             if (attachment.getSize() != null) {
-                joiner.add(attachment.getSize() + "B");
+                sb.append(' ').append(attachment.getSize()).append('B');
             }
             if (attachment.getUrl() != null && !attachment.getUrl().isBlank()) {
                 // 附件 URL 带有鉴权参数，不直接打印，只标识可下载
-                joiner.add("可下载");
+                sb.append(" 可下载");
             }
             if (attachment.getAsrReferText() != null && !attachment.getAsrReferText().isBlank()) {
-                joiner.add("asr=" + describeContent(attachment.getAsrReferText()));
+                sb.append(" asr=").append(describeContent(attachment.getAsrReferText()));
             }
-            items.add("{" + joiner + "}");
+            sb.append('}');
         }
-        String suffix = attachments.size() > MAX_ATTACHMENTS_LOGGED
-                ? "…共" + attachments.size() + "个"
-                : "";
-        return printed + "个" + String.join(" ", items) + suffix;
+        String suffix = size > MAX_ATTACHMENTS_LOGGED ? "…共" + size + "个" : "";
+        return printed + "个" + sb + suffix;
     }
 
     private String describeMentions(List<MessageUser> mentions) {
         if (mentions == null || mentions.isEmpty()) {
             return "无";
         }
-        List<String> names = new ArrayList<>();
-        for (int i = 0; i < mentions.size() && i < MAX_MENTIONS_LOGGED; i++) {
+        StringBuilder sb = new StringBuilder(32);
+        int printed = 0;
+        int size = mentions.size();
+        for (int i = 0; i < size && printed < MAX_MENTIONS_LOGGED; i++) {
             MessageUser mention = mentions.get(i);
-            if (mention != null) {
-                names.add(Boolean.TRUE.equals(mention.getIsYou()) ? mention.displayName() + "(@我)" : mention.displayName());
+            if (mention == null) {
+                continue;
+            }
+            if (printed > 0) {
+                sb.append('、');
+            }
+            printed++;
+            sb.append(mention.displayName());
+            if (Boolean.TRUE.equals(mention.getIsYou())) {
+                sb.append("(@我)");
             }
         }
-        String suffix = mentions.size() > MAX_MENTIONS_LOGGED
-                ? "…共" + mentions.size() + "人"
-                : "";
-        return mentions.size() + "人" + String.join("、", names) + suffix;
+        String suffix = size > MAX_MENTIONS_LOGGED ? "…共" + size + "人" : "";
+        return size + "人" + sb + suffix;
     }
 
     private String describeArk(ArkData arkData) {

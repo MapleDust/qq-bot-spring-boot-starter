@@ -24,9 +24,13 @@ import java.lang.annotation.Target;
  *     @QQBotMessage("/ping")
  *     public String ping() { return "pong"; }
  *
- *     // 只在单聊生效
- *     @QQBotMessage(value = "/help", type = MessageEventType.C2C)
+ *     // 一个方法挂多个指令：/help 与 /h 都触发
+ *     @QQBotMessage(value = {"/help", "/h", "/?"})
  *     public String help() { return "帮助"; }
+ *
+ *     // 只在单聊生效
+ *     @QQBotMessage(value = "/secret", type = MessageEventType.C2C)
+ *     public String secret() { return "悄悄话"; }
  * }
  * }</pre>
  *
@@ -44,8 +48,13 @@ import java.lang.annotation.Target;
 @Documented
 public @interface QQBotMessage {
 
-    /** 指令前缀，空字符串表示匹配场景内的全部消息 */
-    String value() default "";
+    /**
+     * 指令前缀，可填多个：命中其中任意一个即触发，且只触发一次（不会因为同时写了 /help 与 /h 而回复两遍）。
+     * <p>
+     * 空数组（默认）表示匹配该场景下的全部消息。单个指令仍可简写为 {@code @QQBotMessage("/ping")}。
+     * 指令匹配要求前缀之后是结尾或非字母/数字字符，避免 {@code /ping} 误匹配 {@code /pingpong}。
+     */
+    String[] value() default {};
 
     /** 指令匹配是否忽略大小写 */
     boolean ignoreCase() default true;

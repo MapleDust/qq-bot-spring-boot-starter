@@ -12,6 +12,7 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 import reactor.netty.http.client.HttpClient;
+import reactor.netty.http.client.WebsocketClientSpec;
 import top.fcidd.qqbot.starter.event.BotEvent;
 import top.fcidd.qqbot.starter.event.EventHandler;
 import top.fcidd.qqbot.starter.util.JsonUtils;
@@ -42,11 +43,18 @@ public class QQBotWebSocketClient {
     private static final Duration HANDSHAKE_TIMEOUT = Duration.ofSeconds(20);
     /** 最大重连退避间隔，避免无限增长 */
     private static final long MAX_BACKOFF_MS = 60_000L;
+    /**
+     * 单个 WebSocket 帧的上限。Reactor Netty 默认 64KB，超过会直接报错并断开连接；
+     * 群里的长文本、富媒体消息、结构化卡片报文很容易超过，所以放宽到 1MB。
+     */
+    private static final int MAX_FRAME_PAYLOAD_LENGTH = 1 << 20;
 
     private final QQBotProperties props;
     private final EventHandler eventHandler;
     private final AccessTokenProvider tokenProvider;
     private final ReactorNettyWebSocketClient wsClient;
+    /** 拉取 gateway 地址用的 HTTP 客户端，复用一个实例（以前每次重连都新建，连接池与缓冲区被反复创建） */
+    private final WebClient apiClient;
     private final ObjectMapper objectMapper;
     /** 调度器在 stop() 后会关闭，start() 时按需重建，保证可重复启停 */
     private volatile ScheduledExecutorService scheduler;
@@ -82,7 +90,9 @@ public class QQBotWebSocketClient {
         HttpClient httpClient = HttpClient.create()
                 .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, CONNECT_TIMEOUT_MS)
                 .responseTimeout(HANDSHAKE_TIMEOUT);
-        this.wsClient = new ReactorNettyWebSocketClient(httpClient);
+        this.wsClient = new ReactorNettyWebSocketClient(httpClient,
+                () -> WebsocketClientSpec.builder().maxFramePayloadLength(MAX_FRAME_PAYLOAD_LENGTH));
+        this.apiClient = WebClient.create("https://api.sgroup.qq.com");
         this.scheduler = createScheduler();
         // 复用统一配置的 ObjectMapper（忽略未知字段，兼容平台新增字段）
         this.objectMapper = JsonUtils.mapper();
@@ -157,9 +167,7 @@ public class QQBotWebSocketClient {
     private Mono<String> fetchGatewayUrl() {
         return tokenProvider.getToken()
                 .switchIfEmpty(Mono.error(new IllegalStateException("access_token 为空")))
-                .flatMap(token -> WebClient.builder()
-                        .baseUrl("https://api.sgroup.qq.com")
-                        .build()
+                .flatMap(token -> apiClient
                         .get()
                         .uri("/gateway")
                         .header("Authorization", "QQBot " + token)
@@ -350,16 +358,21 @@ public class QQBotWebSocketClient {
         if (interval == null || interval <= 0) {
             return;
         }
-        heartbeatFuture = scheduler.scheduleAtFixedRate(() -> {
-            if (!running) {
-                return;
-            }
-            Map<String, Object> hb = new HashMap<>();
-            hb.put("op", 1);
-            hb.put("d", lastSeq);
-            sendJson(hb);
-        }, interval, interval, TimeUnit.MILLISECONDS);
-        log.info("心跳已启动，间隔 {} ms", interval);
+        try {
+            heartbeatFuture = scheduler.scheduleAtFixedRate(() -> {
+                if (!running) {
+                    return;
+                }
+                Map<String, Object> hb = new HashMap<>(4);
+                hb.put("op", 1);
+                hb.put("d", lastSeq);
+                sendJson(hb);
+            }, interval, interval, TimeUnit.MILLISECONDS);
+            log.info("心跳已启动，间隔 {} ms", interval);
+        } catch (RejectedExecutionException ex) {
+            // stop() 后调度器已关闭，此时不应再抛到 Netty 回调里
+            log.warn("调度器已关闭，心跳未启动");
+        }
     }
 
     private void stopHeartbeat() {
@@ -494,6 +507,12 @@ public class QQBotWebSocketClient {
         // 允许后续 start() 重新启动：复位排队标记与建连标记
         reconnectScheduled.set(false);
         connecting.set(false);
+        // 清掉会话标识：同进程重启时不要拿已失效的 session 去做一次无意义的 Resume
+        sessionId = null;
+        lastSeq = null;
+        heartbeatIntervalMs = null;
+        lastHeartbeatAckAt = 0L;
+        reconnectAttempts = 0;
         stopHeartbeat();
         ScheduledFuture<?> watchdog = watchdogFuture;
         if (watchdog != null) {
@@ -510,7 +529,7 @@ public class QQBotWebSocketClient {
         }
         ScheduledExecutorService current = scheduler;
         if (current != null) {
-            current.shutdown();
+            current.shutdownNow();
         }
     }
 }

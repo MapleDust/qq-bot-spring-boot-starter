@@ -9,13 +9,13 @@
 
 ## 一、安装
 
-已发布到 Maven Central，坐标 `top.fcidd:qq-bot-spring-boot-starter`，推荐使用最新版本2.0.0
+已发布到 Maven Central，坐标 `top.fcidd:qq-bot-spring-boot-starter`，推荐使用最新版本2.1.0
 
 **Gradle（Kotlin DSL）**
 
 ```kotlin
 dependencies {
-    implementation("top.fcidd:qq-bot-spring-boot-starter:2.0.0")
+    implementation("top.fcidd:qq-bot-spring-boot-starter:2.1.0")
 }
 ```
 
@@ -23,7 +23,7 @@ dependencies {
 
 ```groovy
 dependencies {
-    implementation 'top.fcidd:qq-bot-spring-boot-starter:2.0.0'
+    implementation 'top.fcidd:qq-bot-spring-boot-starter:2.1.0'
 }
 ```
 
@@ -33,7 +33,7 @@ dependencies {
 <dependency>
     <groupId>top.fcidd</groupId>
     <artifactId>qq-bot-spring-boot-starter</artifactId>
-    <version>2.0.0</version>
+    <version>2.1.0</version>
 </dependency>
 ```
 
@@ -98,10 +98,10 @@ import top.fcidd.qqbot.starter.model.message.MessagePayload;
 @ConditionalOnProperty(prefix = "qq.bot", name = "demo-listener", havingValue = "true")
 public class DemoBotListener {
 
-    /** 三类场景（群@、群全量、单聊）统一回复 */
-    @QQBotMessage("/ping")
+    /** 三类场景（群@、群全量、单聊）统一回复；一个方法可挂多个指令 */
+    @QQBotMessage({"/ping", "/p"})
     public String ping() {
-        log.info("收到 /ping 指令");
+        log.info("收到 /ping 或 /p 指令");
         return "pong";
     }
 
@@ -142,9 +142,21 @@ public class DemoBotListener {
 
 | 属性 | 类型 | 默认值 | 含义 |
 |---|---|---|---|
-| `value` | `String` | `""` | 指令前缀，空字符串表示匹配该场景下的全部消息 |
+| `value` | `String[]` | `{}` | 指令前缀，可填多个（命中任意一个即触发，且只触发一次）；空数组表示匹配该场景下的全部消息。单个指令仍可简写 `@QQBotMessage("/ping")` |
 | `ignoreCase` | `boolean` | `true` | 指令匹配是否忽略大小写 |
 | `type` | `MessageEventType[]` | `{GROUP_AT, GROUP_MESSAGE, C2C}` | 生效的消息场景，可多选；重复声明的场景会自动去重 |
+
+- 多个指令写法：
+
+```java
+@QQBotMessage({"/help", "/h", "/?"})            // 三个指令命中同一个方法
+public String help() { return "帮助"; }
+
+@QQBotMessage(value = {"/echo", "/e"}, type = MessageEventType.C2C)
+public String echo(String args) { return args.isBlank() ? "用法：/echo 内容" : args; }
+```
+
+多个指令里若有一条是另一条的前缀（例如 `{"/say", "/say 你好"}`），同一条消息**只会执行一次**，`String` 参数按最先命中的那条指令截取；空串与首尾空白会被自动忽略、重复指令自动去重。
 
 - 默认 `type` 包含三类场景，等于把原来 `@GroupAtMessage`、`@GroupMessage`、`@C2CMessage` 的功能合并到了一个注解上。
 - 只监听部分场景时用 `type` 限定，例如 `type = MessageEventType.C2C`、`type = {GROUP_AT, GROUP_MESSAGE}`。
@@ -168,7 +180,8 @@ public class DemoBotListener {
 
 ### 指令匹配规则
 
-- `value = ""`（默认）：匹配该场景下的全部消息。
+- `value` 为空数组（默认）：匹配该场景下的全部消息。
+- `value` 可写多个指令，命中任意一个即触发；多个指令同时命中时也只执行一次，见上文说明。
 - 否则按**前缀**匹配并做边界判断：`/ping` 命中 `/ping`、`/ping 参数`、`/ping?`，不命中 `/pingpong`。
 - `ignoreCase = true`（默认）时忽略大小写；中文指令同样按前缀匹配。
 - 一个事件可以命中多个方法（例如精确指令 + 通配监听），都会被执行。
@@ -306,9 +319,11 @@ boolean receiveAll = groupApi.isReceiveAllMessages("群openid");
 收到三类消息事件时会打印明细（INFO）：
 
 ```
-[群聊@机器人] 事件ID=... 序号s=12 消息ID=ROBOT1.0_... 群openid=C9F7... 发送者=小明(member_openid=..., 身份=成员(member)) 类型=0(文本) 内容="/ping" 附件=无 @成员=无 时间=...
-[单聊] 事件ID=... 序号s=13 消息ID=ROBOT1.0_... 发送者=小红(user_openid=E8F2...) 类型=0(文本) 内容="测试" 附件=无 时间=...
+[群聊@机器人] 事件类型=GROUP_AT_MESSAGE_CREATE 序号s=12 消息ID=ROBOT1.0_... 群openid=C9F7... 发送者=小明(member_openid=..., 身份=成员(member)) 类型=0(文本) 内容="/ping" 附件=无 @成员=无 时间=...
+[单聊] 事件类型=C2C_MESSAGE_CREATE 序号s=13 消息ID=ROBOT1.0_... 发送者=小红(user_openid=E8F2...) 类型=0(文本) 内容="测试" 附件=无 时间=...
 ```
+
+消息事件行不再重复打印 `事件ID`（网关报文顶层没有 id，真实 id 就是 `消息ID` 那一段）；`[群状态]` 行仍保留 `事件ID`。
 
 附件 URL 带鉴权参数，所以日志只打印类型/文件名/尺寸/大小，不落 URL。
 
@@ -379,3 +394,25 @@ logging:
 - 想覆盖默认的网关客户端或事件处理器，现在直接自己声明 `QQBotWebSocketClient` / `EventHandler` 类型的 Bean 即可，自动配置会退让（`@ConditionalOnMissingBean`）。
 
 另外，消息体已合并：原 `GroupMessagePayload` 与 `C2CMessagePayload` 统一为 `MessagePayload`（字段超集），群聊/单聊由 `isGroup()` / `isC2C()` / `sceneLabel()` 自动判断；被动回复统一用 `sender.reply(message, content)` / `sender.replyAsync(...)`，会按场景自动选择群聊或单聊接口。原 `replyGroup` / `replyC2C` 已移除。
+
+## 十一、缺陷修复与性能优化记录（内存 / CPU）
+
+第二轮做的是「逐条消息路径」的开销梳理，目标是同一条消息从网关到业务只做一遍工作，并且线程与队列都有上限。
+
+| # | 问题 | 影响 | 修复 |
+|---|---|---|---|
+| 1 | 同一条消息的 `d` 被 Jackson `convertValue` 转换 3 次（日志 1 次 + 分发 1 次，`convertValue` 是“序列化整棵树再反序列化”的往返） | 大报文（卡片/聊天记录）下 CPU 与临时对象直接翻 3 倍，GC 压力明显 | `BotEvent#messagePayload()` 做一次性解析并缓存（双重检查锁），日志与分发共用同一个 `MessagePayload`；解析失败也缓存 null，避免反复重试 |
+| 2 | INFO 关闭时仍然解析消息体、拼完整行日志 | 生产把级别调到 WARN 后依旧白烧 CPU | `MessageEventLogger.handle()` 顶部 `if (!log.isInfoEnabled()) return;` |
+| 3 | 每个消息事件都打一条 `收到网关事件 op=0, ...`，与消息明细重复；控制帧也 `publishEvent` | 日志量翻倍，心跳帧还要走一遍 Spring 事件广播 | 只有“未知 Dispatch 事件”打 INFO，其余 DEBUG；`op != 0` 不再发布 Spring 事件 |
+| 4 | 处理器线程池用全局 `Schedulers.boundedElastic()`，队列无上限 | 回复变慢时任务无限堆积，内存无界增长 | 改 `newBoundedElastic(max(4, CPU*4), 512, "qqbot-message-worker", 60s)`，队列满时丢弃并 WARN，容器关闭 `destroy()` 释放 |
+| 5 | 每次重连都 `WebClient.builder().build()` 新建 HTTP 客户端 | 连接池、缓冲区、EventLoop 选型反复创建 | 构造时建一个 `apiClient` 复用 |
+| 6 | `startHeartbeat()` 在 `stop()` 之后调 `scheduleAtFixedRate` 抛未捕获 `RejectedExecutionException`；`stop()` 不清 `session_id` / `seq` | 关闭阶段日志里冒异常；同进程重启拿失效 session 做无意义 Resume | 捕获并 WARN；`stop()` 清空会话状态并 `shutdownNow()` |
+| 7 | 单聊事件没有去重 | 平台重复推送同一 `msg_id` 时会重复回复，白耗 4 次被动回复额度 | 与群聊一致，按 `消息ID|C2C` 去重 |
+| 8 | 监听器扫描是“首条消息惰性触发”，反射扫描落在 Netty IO 线程上 | 第一条消息响应抖动，且异常只会出现在业务日志里 | `MessageHandlerRegistry implements SmartInitializingSingleton`，容器就绪时（main 线程）就扫描完 |
+| 9 | 指令匹配对每个处理器各 `trim()` 一次内容 | N 个处理器 = N 次字符串分配 | 每条消息只规范空白一次（`String#strip`），处理器走 `matchesPrepared` / `extractArgsPrepared` 快路径 |
+| 10 | WebSocket 单帧上限是 Reactor Netty 默认 64KB | 长文本、富媒体、结构化卡片报文超限直接报错断连（表现为偶发掉线） | `WebsocketClientSpec.maxFramePayloadLength` 放宽到 1MB |
+| 11 | 日志字符串由多次 `replace` + `StringJoiner` + `List<String>` 拼成 | 每条消息十几次中间字符串 | `describeContent` 单遍扫描（截断 300 字符 + 转义），附件与 @成员改 `StringBuilder`，`事件ID` 去掉 |
+
+行为变化：日志消息行不再有 `事件ID=`（真实 id 在 `消息ID=`），内容超过 300 字符仍是截断打印；处理器线程池队列满时会丢弃并有 WARN 日志，属于保护性设计。
+
+回归情况：`gradlew build` 通过（含新增的「重复单聊推送只分发一次」「payload 只解析一次」等用例），并在 18102 端口实际连上正式网关跑通 `收到 READY` 与启动期处理器扫描。
